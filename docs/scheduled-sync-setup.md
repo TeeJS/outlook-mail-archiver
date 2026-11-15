@@ -1,28 +1,42 @@
 # Scheduled Archive Sync — Setup
 
-One-time setup for the hands-off nightly sync. Three parts: the Unraid
-container, the Unraid import watcher, and the PC scheduled task. Scripts live in
-`scripts/`. Design and rationale: [scheduled-sync-plan.md](scheduled-sync-plan.md).
+One-time setup for the hands-off nightly sync. Three parts: the Unraid container
+(docker-compose), the Unraid import watcher, and the PC scheduled task. Scripts
+live in `scripts/`, the compose file in `deploy/`. Design and rationale:
+[scheduled-sync-plan.md](scheduled-sync-plan.md).
 
 Dropbox share: `\\192.168.1.25\archives\outlook-email-archiver`
 → Unraid host dir `/mnt/user/archives/outlook-email-archiver`
-→ mounted into the container at `/app/imports` (already an allowed import path).
+→ mounted into the container at `/app/imports`.
 
 ---
 
-## 1. Unraid — mount the dropbox into the container
+## 1. Unraid — deploy the container with docker-compose
 
-In the Unraid web UI → **Docker** → click the **mail-archiver** container → **Edit**:
+The container runs from [`deploy/docker-compose.yml`](../deploy/docker-compose.yml)
+via the **Docker Compose Manager** plugin (Apps → search "Compose Manager") — not
+the hand-edited Unraid XML template. Editing a container whose template has become
+a `backup_*.xml` (the URL shows `xmlTemplate=edit:...backup_`) silently reverts, so
+compose is the source of truth.
 
-1. Click **Add another Path, Port, Variable, Label or Device** → Config Type **Path**.
-   - **Name:** `Import Dropbox`
-   - **Container Path:** `/app/imports`
-   - **Host Path:** `/mnt/user/archives/outlook-email-archiver`
-   - **Access Mode:** Read/Write
-2. **Apply** (the container recreates).
+The compose file bakes in the two settings a plain install misses:
 
-No environment variable is needed — `/app/imports` is in the shipped
-`LocalImport.AllowedPaths` by default.
+- **`Api__Enabled=true`** — turns on the read-only REST API that `verify` and the
+  incremental export need. It is **off by default**, and a container recreate drops
+  it. A **404** on `/api/v1/emails` means the API is disabled (a bad key is 401).
+- **`/app/imports`** ← the dropbox share — where the watcher reads imports.
+
+It defines only `mail-archiver` and connects to your **existing** Postgres at
+`192.168.1.25:5001`; it does not start a database (a second one would be empty).
+
+Steps:
+1. If the old XML-template `mail-archiver` container still exists, **Remove** it
+   (keep the image and the Postgres container) so the name and host port 5150 are free.
+2. Compose Manager → **Add New Stack** → paste `deploy/docker-compose.yml`.
+3. Fill the two masked secrets from your old container's variables: the whole
+   `ConnectionStrings__DefaultConnection` value (DB user + password) and
+   `Authentication__Password`.
+4. **Compose Up.** (Image is `:latest` — never pin it.)
 
 **Confirm the container name** (the watcher uses `mail-archiver`):
 ```bash
@@ -35,6 +49,9 @@ If it differs, edit `CONTAINER=` at the top of the watcher script in step 2.
 docker exec -w /app mail-archiver dotnet /app/MailArchiver.dll --import-eml
 ```
 Expect `ERROR: --file <path> is required for EML import`. That's success.
+
+The API itself is confirmed by the first `sync.ps1` run: if verify reports
+`query errors: 1` with a 404, `Api__Enabled` did not take — recheck the compose env.
 
 ---
 
@@ -50,15 +67,16 @@ Needs the **User Scripts** plugin (Apps → search "User Scripts").
 
 It imports each `*.zip` in the dropbox, moves successes to `done/` and failures
 to `failed/`, and logs to `import.log` in the dropbox. A lock file stops two runs
-overlapping.
+overlapping. (A zip in `failed/` with a "No such container" log line means the
+`CONTAINER=` name doesn't match — see step 1.)
 
 ---
 
 ## 3. PC — schedule the sync
 
-Run this **once** in non-admin PowerShell to register both tasks. It prompts for
-your Windows password (stored encrypted by Task Scheduler) so the task can reach
-the network share while you're logged off. No elevation needed.
+Run this **once** in **non-admin** PowerShell to register both tasks. It prompts
+for your Windows password (stored encrypted by Task Scheduler) so the task can
+reach the network share while you're logged off. No elevation needed.
 
 ```powershell
 $cred = Get-Credential -UserName "$env:USERDOMAIN\$env:USERNAME" -Message "Windows password (so the nightly task can reach the share)"
@@ -78,22 +96,41 @@ Register-ScheduledTask -TaskName 'MailArchiver Sync (full sweep)' -Action $a2 -T
 ```
 
 The daily task: verify the previous drop → `export --incremental` → drop the new
-ZIP. The full sweep re-exports everything (dedup makes the re-import mostly
-skips) so back-dated or moved mail outside the 14-day overlap can't be missed.
+ZIP. The full sweep re-exports everything (dedup makes the re-import mostly skips)
+so back-dated or moved mail outside the 14-day overlap can't be missed.
 
 Logs: `D:\mail-archive-staging\sync-logs\sync-YYYYMMDD.log`.
 
-**Outlook must be running** (classic desktop) when the task fires — the export
-reads it over COM. If the PC may be asleep at 2 AM, tick *"Wake the computer to
-run this task"* in Task Scheduler → the task → Conditions.
+**Outlook must be running** (classic desktop, not new Outlook) when the task fires
+— the export reads it over COM. If the PC may be asleep at 2 AM, tick *"Wake the
+computer to run this task"* in Task Scheduler → the task → Conditions.
+
+> **Elevation matters.** The export attaches to Outlook over COM, and Windows
+> blocks that across an elevation boundary: an **Administrator** PowerShell cannot
+> connect to a non-elevated Outlook ("Could not connect to a running classic
+> Outlook" even when it is open). Always run `sync.ps1` manually from a **normal,
+> non-admin** PowerShell. The scheduled task registers with `-RunLevel Limited`
+> (non-elevated), so it already matches Outlook.
 
 ---
 
 ## 4. First-run test
 
+Run from a **non-admin** PowerShell, with classic Outlook open:
+
 ```powershell
 D:\Github\outlook-mail-archiver\scripts\sync.ps1
 ```
+
+The very first run re-verifies the large initial backfill package, which can take
+a few hours (it reads every archived message once). To test the export+drop path
+immediately and let the fast verify happen on the next scheduled run, add
+`-SkipVerify`:
+
+```powershell
+D:\Github\outlook-mail-archiver\scripts\sync.ps1 -SkipVerify
+```
+
 Then within ~15 min check the archive got the new mail:
 - Unraid: `cat /mnt/user/archives/outlook-email-archiver/import.log` and that the
   zip moved to `done/`.
