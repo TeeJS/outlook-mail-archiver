@@ -1,0 +1,40 @@
+# gmail-prune-rules.example.yaml — copy to gmail-prune-rules.yaml and edit.
+#
+# The Gmail pruner deletes OLD mail from the labels listed here — but ONLY messages
+# it can confirm, by exact Message-ID, are already in the archive. Age alone never
+# deletes anything. gmail-prune-rules.yaml is git-ignored (it names your labels).
+#
+# It is DRY-RUN by default: `outlook-mail-archiver gmail-prune` only reports what it
+# WOULD delete. Nothing is deleted until you add `--apply`. A deletion moves the
+# message to Gmail's Trash, which auto-purges after 30 days (recoverable until then).
+#
+# Not sure which labels exist or how old their mail is? Run first:
+#     outlook-mail-archiver gmail-inventory
+# It lists every label with its size and how much is older than 30/90/180/365/730d.
+#
+# NOTE: in Gmail a message can carry several labels. Moving it to Trash removes it
+# from ALL of them (a true purge), not just the label a rule names.
+
+# How deletions are done. Global default; a label may override it.
+#   soft = move to Gmail Trash (recoverable ~30 days).   <-- recommended
+#   hard = permanent (not yet implemented; soft only for now).
+delete_mode: soft
+
+# Each label needs a name and an age. There is no global age default on purpose:
+# every label states its own, so nothing is pruned by accident.
+#
+#   label      The Gmail label / IMAP mailbox name, exactly as `gmail-inventory`
+#              prints it. Gmail's own folders are under "[Gmail]/" — e.g.
+#              '[Gmail]/All Mail', '[Gmail]/Spam'. The inbox is 'INBOX'. A nested
+#              label is 'Parent/Child'. Quote names that contain spaces or '[]'.
+#   age_days   Delete mail older than this many days (received on/before today-N).
+#   delete_mode  Optional per-label override of the global mode above.
+labels:
+  - label: 'INBOX'
+    age_days: 365
+
+  - label: '[Gmail]/Spam'
+    age_days: 30
+
+  # - label: 'Newsletters'
+  #   age_days: 180

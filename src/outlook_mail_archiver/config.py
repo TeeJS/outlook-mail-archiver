@@ -36,11 +36,30 @@ class MailArchiverConfig:
 
 
 @dataclass(frozen=True)
+class GmailConfig:
+    """Connection details for the Gmail pruner (the `gmail-prune` command).
+
+    Optional: present only when you prune a Gmail mailbox. The pruner talks to
+    Gmail over IMAP (the same protocol Mail-Archiver uses to sync it), so it needs
+    the mailbox address, a Gmail *app password* (not the account password), and the
+    archive account id that holds this mailbox — the Message-ID gate is checked
+    against THAT account's archived mail. The app password may instead be supplied
+    via the OMA_GMAIL_APP_PASSWORD environment variable, which wins over the file.
+    """
+    email: str = ""
+    app_password: str = ""
+    account_id: int = 0          # archive (Mail-Archiver) account id for this mailbox
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = 993
+
+
+@dataclass(frozen=True)
 class Config:
     outlook_store: str
     export: ExportConfig
     mail_archiver: MailArchiverConfig
     source_path: Path
+    gmail: GmailConfig = field(default_factory=GmailConfig)
 
 
 def _parse_date(value: str, field_name: str) -> date | None:
@@ -68,9 +87,12 @@ def load_config(path: str | Path = "config.toml") -> Config:
     with path.open("rb") as fh:
         raw = tomllib.load(fh)
 
+    import os
+
     outlook = raw.get("outlook", {})
     export = raw.get("export", {})
     archiver = raw.get("mail_archiver", {})
+    gmail = raw.get("gmail", {})
 
     staging = (export.get("staging_dir") or "").strip()
     if not staging:
@@ -94,6 +116,15 @@ def load_config(path: str | Path = "config.toml") -> Config:
             import_account_id=int(archiver.get("import_account_id") or 0),
             import_command=(archiver.get("import_command") or "").strip(),
             api_key=(archiver.get("api_key") or "").strip(),
+        ),
+        gmail=GmailConfig(
+            email=(gmail.get("email") or "").strip(),
+            # Environment variable wins, so the secret need not live in the file.
+            app_password=(os.environ.get("OMA_GMAIL_APP_PASSWORD")
+                          or gmail.get("app_password") or "").strip(),
+            account_id=int(gmail.get("account_id") or 0),
+            imap_host=(gmail.get("imap_host") or "imap.gmail.com").strip(),
+            imap_port=int(gmail.get("imap_port") or 993),
         ),
         source_path=path,
     )

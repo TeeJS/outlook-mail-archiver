@@ -130,6 +130,16 @@ class ArchiveError(Exception):
     pass
 
 
+# The archive sits behind Cloudflare, whose Browser Integrity Check bans the
+# default ``Python-urllib/x.y`` User-Agent with "Error 1010: Access denied"
+# (HTTP 403) after sustained volume — which silently killed a full index build.
+# A normal browser User-Agent clears the check. Cloudflare's own origin-side
+# failures (520-524) are transient and retried alongside 429/503.
+_USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+               "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+_TRANSIENT_STATUS = (429, 503, 520, 521, 522, 523, 524)
+
+
 class ArchiveClient:
     """Reads the set of Message-IDs the archive holds for one account.
 
@@ -188,10 +198,16 @@ class ArchiveClient:
         except (TypeError, ValueError):
             return None  # HTTP-date form is ignored; backoff is used instead
 
+    def get(self, path: str):
+        """Public GET returning parsed JSON, with the same throttle/backoff as
+        indexing. Used by the pruner's incremental archive index."""
+        return self._get(path)
+
     def _get(self, path: str):  # pragma: no cover - live only
         req = urllib.request.Request(self.base_url + path, headers={
             "Authorization": f"Bearer {self.api_key}",
             "Accept": "application/json",
+            "User-Agent": _USER_AGENT,
         })
         if self.throttle:
             self._sleep(self.throttle)
@@ -203,7 +219,7 @@ class ArchiveClient:
             except urllib.error.HTTPError as exc:
                 # 429 Too Many Requests / 503 Service Unavailable are transient:
                 # wait (Retry-After if given, else exponential backoff) and retry.
-                if exc.code in (429, 503) and attempt < self.max_retries:
+                if exc.code in _TRANSIENT_STATUS and attempt < self.max_retries:
                     hinted = self._retry_after_seconds(exc)
                     backoff = min(self.backoff_cap, (2 ** attempt) + random.random())
                     self._sleep(hinted if hinted is not None else backoff)

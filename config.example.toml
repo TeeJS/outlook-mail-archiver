@@ -53,3 +53,22 @@ api_key = ""
 # is configured locally. Left empty, the import stage only prints the documented
 # command for you to run. Credentials, if any, stay here and never leave config.
 # import_command = ""
+
+# Optional — only needed for the `gmail-prune` / `gmail-inventory` commands, which
+# prune a Gmail mailbox that Mail-Archiver already archives. The pruner talks to
+# Gmail over IMAP (the same way Mail-Archiver syncs it). Delete the whole section
+# if you don't prune Gmail.
+[gmail]
+# The Gmail address to prune.
+email = ""
+# A Gmail APP PASSWORD (not your account password; requires 2-Step Verification:
+# Google Account -> Security -> App passwords). Prefer the OMA_GMAIL_APP_PASSWORD
+# environment variable, which overrides this and keeps the secret out of the file.
+app_password = ""
+# The Mail-Archiver account id that holds THIS mailbox's archived copies — the
+# Message-ID gate is checked against this account. Find it in the Mail-Archiver UI
+# (Mail Accounts) or via the REST API. This is NOT import_account_id above.
+account_id = 0
+# Rarely changed.
+imap_host = "imap.gmail.com"
+imap_port = 993

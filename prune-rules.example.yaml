@@ -1,0 +1,34 @@
+# prune-rules.example.yaml — copy to prune-rules.yaml and edit.
+#
+# The pruner deletes OLD mail from the folders listed here — but ONLY messages it
+# can confirm, by exact Message-ID, are already in the archive. Age alone never
+# deletes anything. prune-rules.yaml is git-ignored (it names your real folders).
+#
+# It is DRY-RUN by default: `outlook-mail-archiver prune` only reports what it
+# WOULD delete. Nothing is deleted until you add `--apply`.
+
+# How deletions are done. Global default; a folder may override it.
+#   soft = move to Deleted Items (recoverable).   <-- recommended
+#   hard = permanent (not yet implemented; soft only for now).
+delete_mode: soft
+
+# Each folder needs a path and an age. There is no global age default on purpose:
+# every folder states its own, so nothing is pruned by accident.
+#
+#   path       Exact folder path as printed by `outlook-mail-archiver folders`.
+#              A literal "/" inside ONE folder name is written "\/" — keep the
+#              value single-quoted so YAML leaves the backslash alone.
+#   age_days   Delete mail older than this many days (received on/before today-N).
+#   recursive  Optional, default false. true also prunes every SUBFOLDER of path
+#              (use it when the mail lives in subfolders, e.g. an Alerts parent).
+#   delete_mode  Optional per-folder override of the global mode above.
+folders:
+  - path: 'Inbox/Old Stuff'
+    age_days: 365
+
+  - path: 'Sent Items'
+    age_days: 730
+
+  - path: 'Inbox/Alerts'
+    age_days: 365
+    recursive: true

@@ -4,10 +4,15 @@
 # Local charter (contains infrastructure details — keep out of the public repo)
 PROJECT.md
 CHARTER.md
+GMAIL-PRUNE-PLAN.md
 
 # Local runtime config (contains Mail-Archiver URL / account / credentials)
 config.toml
 *.local.toml
+
+# Local prune rules (contains your real Outlook folder names / Gmail labels)
+prune-rules.yaml
+gmail-prune-rules.yaml
 
 # Export staging — private work mail, never commit
 staging/
