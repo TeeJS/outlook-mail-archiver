@@ -13,7 +13,8 @@ import pytest
 from outlook_mail_archiver.prune import (DELETE, KEEP_NO_DATE, KEEP_NO_MSGID,
                                          KEEP_NOT_ARCHIVED, KEEP_TOO_NEW,
                                          classify, cutoff_date, load_index,
-                                         refresh_index, save_index)
+                                         load_index_state, refresh_index,
+                                         save_index)
 from outlook_mail_archiver.prune_config import (PruneConfigError,
                                                 load_prune_config)
 
@@ -229,6 +230,60 @@ def test_index_cache_roundtrip(tmp_path):
 def test_missing_cache_loads_empty(tmp_path):
     ids, through = load_index(tmp_path / "nope.json")
     assert ids == set() and through is None
+
+
+# --------------------------------------------------------------------------- #
+# Resume — an interrupted full build continues instead of restarting.
+# --------------------------------------------------------------------------- #
+
+def _emails(n):
+    # n emails, strictly increasing sentDate, account 3.
+    return [{"id": i, "accountId": 3, "messageId": f"<m{i:03d}@x>",
+             "sentDate": f"2024-01-{i:02d}T00:00:00"} for i in range(1, n + 1)]
+
+
+def test_completed_build_marks_cache_complete(tmp_path):
+    cache = tmp_path / "idx.json"
+    client = FakeClient(_emails(6))
+    refresh_index(client, 3, cache, page_size=2)
+    ids, through, complete, last_page = load_index_state(cache)
+    assert complete is True
+    assert last_page == 3                 # 6 emails / page_size 2 => 3 pages
+    assert len(ids) == 6
+
+
+def test_partial_build_resumes_without_restarting(tmp_path):
+    cache = tmp_path / "idx.json"
+    emails = _emails(12)                  # page_size 2 => 6 pages
+    # Simulate a build interrupted after page 5: pages 1-4 (the 8 oldest, since
+    # the fake lists oldest-first) are cached, and the cache is marked partial.
+    seeded = {f"<m{i:03d}@x>".lower() for i in range(1, 9)}
+    save_index(cache, 3, seeded, "2024-01-08T00:00:00",
+               complete=False, last_page=5)
+    client = FakeClient(emails)
+    ids, stats = refresh_index(client, 3, cache, page_size=2)
+    assert stats["mode"] == "resume"
+    assert stats["start_page"] == 3       # 5 - RESUME_OVERLAP_PAGES(3) + 1
+    # Pages 1-2 (4 oldest) are skipped; only pages 3-6 (8 emails) are re-fetched.
+    assert client.detail_calls == 8
+    assert len(ids) == 12                 # seeded head + resumed tail = whole set
+    _, _, complete, _ = load_index_state(cache)
+    assert complete is True               # finishing the walk marks it complete
+
+
+def test_legacy_cache_without_complete_flag_is_rebuilt(tmp_path):
+    # A cache written before the resume fields existed has no `complete` key;
+    # it must be treated as incomplete (full walk), never as an incremental base.
+    cache = tmp_path / "idx.json"
+    cache.write_text(
+        '{"account_id": 3, "indexed_through": "2024-01-02T00:00:00",'
+        ' "message_ids": ["<m001@x>", "<m002@x>"]}', encoding="utf-8")
+    _ids, through, complete, last_page = load_index_state(cache)
+    assert complete is False and last_page == 0
+    client = FakeClient(_emails(4))
+    _, stats = refresh_index(client, 3, cache, page_size=2)
+    assert stats["mode"] in ("full", "resume")
+    assert stats["from"] is None          # a full walk, not a date-filtered delta
 
 
 # --------------------------------------------------------------------------- #

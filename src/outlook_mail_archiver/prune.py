@@ -79,21 +79,53 @@ def _index_cache_path(staging_dir: Path, account_id: int) -> Path:
     return Path(staging_dir) / f"prune-archive-index-{account_id}.json"
 
 
+# When resuming an interrupted FULL build we restart a few pages behind the
+# last checkpoint. The archive lists newest-first, so mail deleted from the
+# newest region between runs shifts older mail to lower page numbers; a small
+# overlap absorbs that shift. Re-covered pages only produce duplicate ids
+# (harmless — ids is a set); the only residual risk is missing a message, which
+# merely leaves it unconfirmed and therefore spared, never wrongly deleted.
+RESUME_OVERLAP_PAGES = 3
+
+
 def load_index(cache_path: Path) -> tuple[set[str], str | None]:
     """Load the cached Message-ID set and the date it was indexed through."""
+    ids, through, _complete, _last_page = load_index_state(cache_path)
+    return ids, through
+
+
+def load_index_state(cache_path: Path) -> tuple[set[str], str | None, bool, int]:
+    """Load the cache as (ids, indexed_through, complete, last_page).
+
+    ``complete`` is True only once a full build finished every page; a partial
+    (checkpointed) build has complete=False and ``last_page`` = the last page
+    persisted, so a resume continues the full walk from there instead of either
+    restarting or wrongly doing an incremental date refresh. A legacy cache with
+    no ``complete`` field is treated as incomplete (re-walked once) — safe,
+    since the only cost is redoing a build that may already have been whole.
+    """
     try:
         data = json.loads(Path(cache_path).read_text(encoding="utf-8"))
     except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return set(), None
+        return set(), None, False, 0
     ids = {_norm(m) for m in data.get("message_ids", []) if m}
-    return ids, data.get("indexed_through")
+    through = data.get("indexed_through")
+    complete = bool(data.get("complete", False))
+    try:
+        last_page = int(data.get("last_page") or 0)
+    except (TypeError, ValueError):
+        last_page = 0
+    return ids, through, complete, last_page
 
 
 def save_index(cache_path: Path, account_id: int, ids: set[str],
-               indexed_through: str | None) -> None:
+               indexed_through: str | None, *, complete: bool = True,
+               last_page: int | None = None) -> None:
     payload = {
         "account_id": account_id,
         "indexed_through": indexed_through,
+        "complete": complete,
+        "last_page": last_page,
         "count": len(ids),
         "message_ids": sorted(ids),
     }
@@ -120,20 +152,46 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
     (minus a small overlap) are re-fetched, so after the one-time full build each
     run is cheap. ``reindex=True`` discards the cache and rebuilds from scratch.
 
+    A full build (first run or ``reindex=True``) is resumable: progress is
+    checkpointed every 25 pages with complete=False, and if it is interrupted
+    (timeout, reboot, kill) the next run continues the full walk from the last
+    checkpointed page — keeping everything already indexed — instead of
+    restarting or mistaking a partial index for a complete one. Only once every
+    page is walked is the cache marked complete; after that each run is the
+    cheap incremental date refresh.
+
     Raises ``ArchiveError`` (from the client) if the archive cannot be reached —
     the caller MUST treat that as "cannot confirm anything" and delete nothing.
     """
-    ids, indexed_through = (set(), None) if reindex else load_index(cache_path)
-    from_date = None
-    if indexed_through:
-        try:
-            from_date = datetime.fromisoformat(indexed_through).date() - timedelta(days=overlap_days)
-        except ValueError:
-            from_date = None
+    if reindex:
+        ids, indexed_through, complete, last_page = set(), None, False, 0
+    else:
+        ids, indexed_through, complete, last_page = load_index_state(cache_path)
 
-    stats = {"added": 0, "pages": 0, "from": from_date.isoformat() if from_date else None}
+    # A complete base only needs the recent delta; anything else (empty cache,
+    # reindex, or a partial build to resume) is a full newest-first page walk.
+    full_build = reindex or not complete
+
+    from_date = None
+    if full_build:
+        start_page = 1 if (reindex or last_page <= 0) else max(1, last_page - RESUME_OVERLAP_PAGES + 1)
+    else:
+        start_page = 1
+        if indexed_through:
+            try:
+                from_date = datetime.fromisoformat(indexed_through).date() - timedelta(days=overlap_days)
+            except ValueError:
+                from_date = None
+
+    mode = "reindex" if reindex else ("resume" if (full_build and start_page > 1)
+                                      else ("full" if full_build else "incremental"))
+    stats = {"added": 0, "pages": 0, "from": from_date.isoformat() if from_date else None,
+             "mode": mode, "start_page": start_page}
+    if mode == "resume":
+        log(f"  resuming archive index from page {start_page} "
+            f"({len(ids)} ids already cached)")
     newest = indexed_through
-    page = 1
+    page = start_page
     while True:
         params = f"accountId={account_id}&pageSize={page_size}&page={page}"
         if from_date is not None:
@@ -163,16 +221,17 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
         stats["pages"] = page
         if page % 25 == 0:
             log(f"  indexing archive: page {page}/{total_pages}, {len(ids)} ids")
-            # Checkpoint: persist progress so a crash mid-build (a 300k-request
-            # index can run for hours) resumes from here instead of restarting.
-            # Worst case a resume re-fetches the tail or misses a few ids, which
-            # only ever spares mail from deletion — never deletes unconfirmed.
-            save_index(cache_path, account_id, ids, newest)
+            # Checkpoint: persist progress so an interrupted build (a 300k-request
+            # index runs for hours) resumes from here. A full build stays marked
+            # incomplete until the final page; an incremental refresh keeps the
+            # base complete. last_page lets a resume skip ahead to here.
+            save_index(cache_path, account_id, ids, newest,
+                       complete=not full_build, last_page=page)
         if page >= total_pages:
             break
         page += 1
 
-    save_index(cache_path, account_id, ids, newest)
+    save_index(cache_path, account_id, ids, newest, complete=True, last_page=page)
     stats["total"] = len(ids)
     return ids, stats
 
