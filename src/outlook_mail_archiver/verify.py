@@ -226,7 +226,20 @@ class ArchiveClient:
                     attempt += 1
                     continue
                 raise ArchiveError(f"archive request failed ({path}): {exc}") from exc
-            except (urllib.error.URLError, json.JSONDecodeError, ValueError) as exc:
+            except (TimeoutError, urllib.error.URLError) as exc:
+                # Transient network failures — a read/connect timeout, reset, or
+                # DNS blip mid-build — must NOT abort a long index (a 300k-request
+                # build will hit the occasional slow response). Retry with the
+                # same backoff as 429/503, then give up. (HTTPError is a URLError
+                # subclass but is handled above; a raw socket read timeout raises
+                # TimeoutError directly, bypassing URLError, so catch both.)
+                if attempt < self.max_retries:
+                    backoff = min(self.backoff_cap, (2 ** attempt) + random.random())
+                    self._sleep(backoff)
+                    attempt += 1
+                    continue
+                raise ArchiveError(f"archive request failed ({path}): {exc}") from exc
+            except (json.JSONDecodeError, ValueError) as exc:
                 raise ArchiveError(f"archive request failed ({path}): {exc}") from exc
 
     def _http_index(self, from_date=None) -> ArchiveIndex:  # pragma: no cover - live only

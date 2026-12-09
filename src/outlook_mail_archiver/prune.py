@@ -163,6 +163,11 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
         stats["pages"] = page
         if page % 25 == 0:
             log(f"  indexing archive: page {page}/{total_pages}, {len(ids)} ids")
+            # Checkpoint: persist progress so a crash mid-build (a 300k-request
+            # index can run for hours) resumes from here instead of restarting.
+            # Worst case a resume re-fetches the tail or misses a few ids, which
+            # only ever spares mail from deletion — never deletes unconfirmed.
+            save_index(cache_path, account_id, ids, newest)
         if page >= total_pages:
             break
         page += 1
