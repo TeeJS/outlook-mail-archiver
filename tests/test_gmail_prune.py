@@ -290,6 +290,19 @@ def test_trash_uid_defers_expunge_without_move_or_uidplus():
     assert [c[0] for c in mbox._conn.calls] == ["COPY", "STORE"]  # expunge deferred to caller
 
 
+def test_trash_uid_uses_gmail_label_when_available():
+    # Gmail (X-GM-EXT-1): move to Trash by adding the \Trash label — one STORE,
+    # no COPY/MOVE/EXPUNGE — so it works even when the Trash mailbox is hidden
+    # from IMAP (the real failure: COPY to [Gmail]/Trash -> [NONEXISTENT]).
+    mbox = GmailMailbox(FakeConn(capabilities=("IMAP4REV1", "X-GM-EXT-1")))
+    assert mbox.has_gm_labels is True
+    assert mbox.deferred_expunge is False
+    mbox.trash_uid(42)
+    assert [c[0] for c in mbox._conn.calls] == ["STORE"]
+    cmd, args = mbox._conn.calls[0]
+    assert args[0] == "42" and args[1] == "+X-GM-LABELS" and args[2] == r"(\Trash)"
+
+
 def test_trash_folder_discovered_from_special_use():
     mbox = GmailMailbox(FakeConn(
         list_lines=[b'(\\HasNoChildren \\Trash) "/" "[Gmail]/Papelera"']))

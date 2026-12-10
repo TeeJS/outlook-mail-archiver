@@ -152,11 +152,18 @@ class GmailMailbox:
         caps = getattr(conn, "capabilities", ()) or ()
         self.capabilities = tuple(_as_str(c).upper() for c in caps)
         self._trash: str | None = None
+        # Gmail's own extension (X-GM-EXT-1) lets us move a message to Trash by
+        # adding the special \Trash label, which works even when the Trash
+        # mailbox is hidden from IMAP (Settings > Labels > "Show in IMAP"). On a
+        # restricted account the Trash folder is NOT listed and COPY to
+        # [Gmail]/Trash fails with [NONEXISTENT]/[TRYCREATE], so prefer the label.
+        self.has_gm_labels = "X-GM-EXT-1" in self.capabilities
         self.can_move = "MOVE" in self.capabilities
         self.has_uidplus = "UIDPLUS" in self.capabilities
-        # Only when we can neither MOVE nor UID EXPUNGE must the caller run a plain
-        # EXPUNGE at the end of a label to finish the soft-delete.
-        self.deferred_expunge = not self.can_move and not self.has_uidplus
+        # A plain EXPUNGE at end-of-label is only needed for the COPY+\Deleted
+        # fallback (no Gmail label move, no MOVE, and no per-UID UID EXPUNGE).
+        self.deferred_expunge = (not self.has_gm_labels and not self.can_move
+                                 and not self.has_uidplus)
 
     def _list(self):
         typ, data = self._conn.list()
@@ -218,10 +225,17 @@ class GmailMailbox:
     def trash_uid(self, uid: int) -> None:
         """Soft-delete one message: move it to Trash (30-day recovery).
 
-        Uses UID MOVE when the server advertises it, else COPY to Trash +
-        \\Deleted; the expunge is per-UID (UIDPLUS) or deferred to a plain EXPUNGE
-        the caller runs once per label.
+        On Gmail (X-GM-EXT-1) this adds the special ``\\Trash`` label, which moves
+        the message to Trash without needing the Trash mailbox to be visible over
+        IMAP. Otherwise it falls back to UID MOVE, or COPY to Trash + ``\\Deleted``
+        with the expunge per-UID (UIDPLUS) or deferred to a plain EXPUNGE the
+        caller runs once per label.
         """
+        if self.has_gm_labels:
+            typ, data = self._conn.uid("STORE", str(uid), "+X-GM-LABELS", r"(\Trash)")
+            if typ != "OK":
+                raise _MailboxOpError(f"X-GM-LABELS \\Trash failed: {_first(data)}")
+            return
         qtrash = _quote(self.trash_folder())
         if self.can_move:
             typ, data = self._conn.uid("MOVE", str(uid), qtrash)
