@@ -6,8 +6,9 @@ This is the Gmail twin of ``prune.py`` and deliberately shares its safety core:
   * ``classify`` (imported from ``prune``) is the gate — a message is deleted ONLY
     when it is both older than the cutoff AND its exact Message-ID is in the
     archive. No subject/date fallback.
-  * the archive Message-ID index is built live and cached incrementally by the
-    SAME ``refresh_index`` the Outlook pruner uses, keyed on the GMAIL account id.
+  * the archive Message-ID index comes from the SAME ``build_index`` the Outlook
+    pruner uses, keyed on the GMAIL account id — one Postgres query when a
+    db_connection is configured, else the live-and-cached HTTP index.
   * the mailbox pass talks to Gmail over IMAP (the protocol Mail-Archiver already
     syncs it with) instead of Outlook COM: enumerate the aged messages in each
     label, read each one's INTERNALDATE and Message-ID (read-only, BODY.PEEK so
@@ -33,8 +34,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from .prune import (DELETE, KEEP_NO_DATE, KEEP_NO_MSGID, KEEP_NOT_ARCHIVED,
-                    KEEP_TOO_NEW, _index_cache_path, classify, cutoff_date,
-                    refresh_index)
+                    KEEP_TOO_NEW, _index_cache_path, build_index, classify,
+                    cutoff_date)
 from .verify import ArchiveClient
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -418,14 +419,8 @@ def run_gmail_prune(config, gmail_prune_config, *, apply: bool = False,
     ma = config.mail_archiver
     client = ArchiveClient(ma.base_url, ma.api_key, account_id,
                            throttle=0.12, max_retries=8)
-    log(f"indexing archive account {account_id} "
-        f"({'full rebuild' if reindex else 'incremental'})...")
-    archived_ids, index_stats = refresh_index(client, account_id, cache_path,
-                                              reindex=reindex, log=log)
-    log(f"archive index ready: {index_stats['total']} Message-IDs "
-        f"(+{index_stats['added']} this run)"
-        + (f", {index_stats['skipped']} message(s) skipped (detail errors)"
-           if index_stats.get('skipped') else ""))
+    archived_ids, index_stats = build_index(client, ma.db_connection, account_id,
+                                            cache_path, reindex=reindex, log=log)
 
     report = GmailPruneReport(applied=apply,
                               delete_mode=gmail_prune_config.delete_mode,

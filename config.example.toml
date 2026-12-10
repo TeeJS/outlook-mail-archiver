@@ -49,6 +49,15 @@ import_account_id = 0
 # Scoped REST API key (read-only) for per-message verification (`verify`).
 # Created in the Mail-Archiver UI under API Keys. Stays here, never in exports.
 api_key = ""
+# Optional — speeds up the pruner enormously. Direct Postgres connection string
+# to the archive database (the SAME value as the archive container's
+# ConnectionStrings__DefaultConnection env var, e.g.
+# "Host=...;Port=...;Database=mailarchiver;Username=...;Password=..."). When set,
+# the pruner reads its archive Message-ID index in one query instead of making
+# one API call per archived message (hundreds of thousands on a big account).
+# Blank falls back to the HTTP index. Needs the 'db' extra: pip install -e '.[db]'.
+# Can instead be supplied via the OMA_ARCHIVE_DB environment variable.
+# db_connection = ""
 # Path to the Mail-Archiver CLI import, if driving import over SSH/docker exec
 # is configured locally. Left empty, the import stage only prints the documented
 # command for you to run. Credentials, if any, stay here and never leave config.

@@ -336,7 +336,7 @@ def _fake_config(tmp_path):
     from types import SimpleNamespace
     return SimpleNamespace(
         mail_archiver=SimpleNamespace(base_url="http://x", api_key="k",
-                                      import_account_id=3),
+                                      import_account_id=3, db_connection=""),
         export=SimpleNamespace(staging_dir=str(tmp_path)),
         outlook_store="store")
 

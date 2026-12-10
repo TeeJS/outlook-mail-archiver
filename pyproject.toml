@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# Direct-DB prune index (reads the archive's Postgres instead of ~322k API
+# calls). Optional: the pruner falls back to the HTTP index without it.
+db = ["psycopg[binary]>=3.1"]
 
 [project.scripts]
 outlook-mail-archiver = "outlook_mail_archiver.cli:main"

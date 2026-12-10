@@ -259,6 +259,44 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
     return ids, stats
 
 
+def build_index(client: ArchiveClient, db_connection: str, account_id: int,
+                cache_path: Path, *, reindex: bool = False,
+                log=lambda _m: None) -> tuple[set[str], dict]:
+    """Return the archive's Message-ID set, preferring the direct-DB fast path.
+
+    When ``db_connection`` is set, read the whole set from Postgres in one query
+    (about a second vs. hours of per-message API calls). If that read fails for
+    any reason — driver missing, database unreachable, bad credentials — fall
+    back to the HTTP index rather than treat an unreadable database as an empty
+    archive (which would be safe but needlessly stop pruning). Blank
+    ``db_connection`` goes straight to the HTTP index.
+
+    This is the single place index building is logged, so the DB and HTTP paths
+    report consistently and a caller just takes ``(ids, stats)``.
+    """
+    if db_connection:
+        from . import archive_db
+        log(f"reading archive index for account {account_id} from database...")
+        try:
+            ids = archive_db.account_message_ids(db_connection, account_id)
+            log(f"archive index ready (database): {len(ids)} Message-IDs")
+            return ids, {"total": len(ids), "added": len(ids), "mode": "db",
+                         "pages": 0, "skipped": 0, "from": None, "start_page": 0}
+        except ArchiveError as exc:
+            log(f"  ! database index unavailable ({exc}); "
+                f"falling back to the HTTP index")
+
+    log(f"indexing archive account {account_id} "
+        f"({'full rebuild' if reindex else 'incremental'})...")
+    ids, stats = refresh_index(client, account_id, cache_path,
+                               reindex=reindex, log=log)
+    log(f"archive index ready: {stats['total']} Message-IDs "
+        f"(+{stats['added']} this run)"
+        + (f", {stats['skipped']} message(s) skipped (detail errors)"
+           if stats.get('skipped') else ""))
+    return ids, stats
+
+
 # --------------------------------------------------------------------------- #
 # Outlook pass.
 # --------------------------------------------------------------------------- #
@@ -389,14 +427,8 @@ def run_prune(config, prune_config: PruneConfig, *, apply: bool = False,
     # thrashing. Sync/verify keep the brisker default — they fetch far less.
     client = ArchiveClient(ma.base_url, ma.api_key, account_id,
                            throttle=0.12, max_retries=8)
-    log(f"indexing archive account {account_id} "
-        f"({'full rebuild' if reindex else 'incremental'})...")
-    archived_ids, index_stats = refresh_index(client, account_id, cache_path,
-                                              reindex=reindex, log=log)
-    log(f"archive index ready: {index_stats['total']} Message-IDs "
-        f"(+{index_stats['added']} this run)"
-        + (f", {index_stats['skipped']} message(s) skipped (detail errors)"
-           if index_stats.get('skipped') else ""))
+    archived_ids, index_stats = build_index(client, ma.db_connection, account_id,
+                                            cache_path, reindex=reindex, log=log)
 
     report = PruneReport(applied=apply, delete_mode=prune_config.delete_mode,
                          index_stats=index_stats)

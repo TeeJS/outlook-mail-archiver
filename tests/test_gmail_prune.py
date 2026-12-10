@@ -310,7 +310,7 @@ def _fake_config(tmp_path):
     from types import SimpleNamespace
     return SimpleNamespace(
         mail_archiver=SimpleNamespace(base_url="http://x", api_key="k",
-                                      import_account_id=3),
+                                      import_account_id=3, db_connection=""),
         gmail=SimpleNamespace(account_id=1, email="x@y", app_password="p",
                               imap_host="imap.gmail.com", imap_port=993),
         export=SimpleNamespace(staging_dir=str(tmp_path)))
@@ -320,12 +320,13 @@ def _patch_archive(monkeypatch, archived_ids):
     from outlook_mail_archiver import gmail_prune
     seen = {}
 
-    def fake_refresh(client, account_id, cache_path, *, reindex=False, log=None):
+    def fake_build(client, db_connection, account_id, cache_path, *,
+                   reindex=False, log=None):
         seen["reindex"] = reindex
         seen["account_id"] = account_id
         return set(archived_ids), {"total": len(archived_ids), "added": 0}
 
-    monkeypatch.setattr(gmail_prune, "refresh_index", fake_refresh)
+    monkeypatch.setattr(gmail_prune, "build_index", fake_build)
     monkeypatch.setattr(gmail_prune, "ArchiveClient", lambda *a, **k: object())
     return seen
 

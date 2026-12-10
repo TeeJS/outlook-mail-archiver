@@ -33,6 +33,13 @@ class MailArchiverConfig:
     import_account_id: int = 0
     import_command: str = ""
     api_key: str = ""
+    # Optional direct Postgres connection string (.NET
+    # "Host=...;Port=...;Database=...;Username=...;Password=..." form, the same
+    # value as the archive container's ConnectionStrings__DefaultConnection).
+    # When set, the pruner reads its archive Message-ID index straight from the
+    # database in one query instead of ~322k per-message API calls; blank falls
+    # back to the HTTP index. Overridable via the OMA_ARCHIVE_DB env var.
+    db_connection: str = ""
 
 
 @dataclass(frozen=True)
@@ -116,6 +123,9 @@ def load_config(path: str | Path = "config.toml") -> Config:
             import_account_id=int(archiver.get("import_account_id") or 0),
             import_command=(archiver.get("import_command") or "").strip(),
             api_key=(archiver.get("api_key") or "").strip(),
+            # Env var wins, so the DB password need not live in the file.
+            db_connection=(os.environ.get("OMA_ARCHIVE_DB")
+                           or archiver.get("db_connection") or "").strip(),
         ),
         gmail=GmailConfig(
             email=(gmail.get("email") or "").strip(),
