@@ -15,6 +15,7 @@ from outlook_mail_archiver.prune import (DELETE, KEEP_NO_DATE, KEEP_NO_MSGID,
                                          classify, cutoff_date, load_index,
                                          load_index_state, refresh_index,
                                          save_index)
+from outlook_mail_archiver.verify import ArchiveError
 from outlook_mail_archiver.prune_config import (PruneConfigError,
                                                 load_prune_config)
 
@@ -148,14 +149,20 @@ class FakeClient:
     messageId/sentDate. The list endpoint intentionally does NOT filter by
     account, so the indexer's own accountId guard is exercised."""
 
-    def __init__(self, emails):
+    def __init__(self, emails, fail_detail_ids=None):
         self.emails = emails
         self.detail_calls = 0
+        # ids whose detail GET raises ArchiveError (a persistent server error on
+        # one message), to exercise the skip-and-continue path.
+        self.fail_detail_ids = set(fail_detail_ids or ())
 
     def get(self, path):
         if "/api/v1/emails/" in path:
             self.detail_calls += 1
             eid = int(path.rsplit("/", 1)[1])
+            if eid in self.fail_detail_ids:
+                raise ArchiveError(f"archive request failed (/api/v1/emails/{eid}): "
+                                   "HTTP Error 500: Internal Server Error")
             e = next(x for x in self.emails if x["id"] == eid)
             return {"accountId": e["accountId"], "messageId": e["messageId"]}
         qs = parse_qs(urlparse(path).query)
@@ -284,6 +291,34 @@ def test_legacy_cache_without_complete_flag_is_rebuilt(tmp_path):
     _, stats = refresh_index(client, 3, cache, page_size=2)
     assert stats["mode"] in ("full", "resume")
     assert stats["from"] is None          # a full walk, not a date-filtered delta
+
+
+# --------------------------------------------------------------------------- #
+# A single message's detail error is skipped, not fatal — but a flood aborts.
+# --------------------------------------------------------------------------- #
+
+def test_detail_error_skips_one_message_and_keeps_going(tmp_path):
+    # id 2's detail GET persistently 500s; the build must skip it and index the
+    # rest. A skipped message is simply absent from the set (unconfirmed), so it
+    # is spared from deletion, never wrongly deleted.
+    client = FakeClient(_emails(4), fail_detail_ids={2})
+    ids, stats = refresh_index(client, 3, tmp_path / "idx.json", page_size=2)
+    assert ids == {"m001@x", "m003@x", "m004@x"}   # m002 skipped
+    assert stats["skipped"] == 1
+    assert stats["added"] == 3
+    _, _, complete, _ = load_index_state(tmp_path / "idx.json")
+    assert complete is True                         # the walk still completes
+
+
+def test_too_many_detail_errors_aborts(tmp_path, monkeypatch):
+    # A wholesale failure (every message 500s) is not a stray bad record — it
+    # means the archive is unhealthy, so the build aborts rather than hand back a
+    # near-empty index that would under-confirm (and, on --apply, under-delete).
+    from outlook_mail_archiver import prune
+    monkeypatch.setattr(prune, "MAX_SKIPPED_DETAILS", 2)
+    client = FakeClient(_emails(6), fail_detail_ids={1, 2, 3, 4, 5, 6})
+    with pytest.raises(ArchiveError, match="too many archive detail failures"):
+        refresh_index(client, 3, tmp_path / "idx.json", page_size=2)
 
 
 # --------------------------------------------------------------------------- #

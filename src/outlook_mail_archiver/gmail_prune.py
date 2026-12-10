@@ -423,7 +423,9 @@ def run_gmail_prune(config, gmail_prune_config, *, apply: bool = False,
     archived_ids, index_stats = refresh_index(client, account_id, cache_path,
                                               reindex=reindex, log=log)
     log(f"archive index ready: {index_stats['total']} Message-IDs "
-        f"(+{index_stats['added']} this run)")
+        f"(+{index_stats['added']} this run)"
+        + (f", {index_stats['skipped']} message(s) skipped (detail errors)"
+           if index_stats.get('skipped') else ""))
 
     report = GmailPruneReport(applied=apply,
                               delete_mode=gmail_prune_config.delete_mode,

@@ -33,7 +33,7 @@ from .outlook_com import (PR_INTERNET_MESSAGE_ID, OutlookError, _get_prop,
                           _to_dt, find_folder, outlook_session)
 from .paths import display_path
 from .prune_config import FolderRule, PruneConfig
-from .verify import ArchiveClient, _norm
+from .verify import ArchiveClient, ArchiveError, _norm
 
 # Classification outcomes for one message.
 DELETE = "delete"            # old AND archived -> eligible for deletion
@@ -86,6 +86,15 @@ def _index_cache_path(staging_dir: Path, account_id: int) -> Path:
 # (harmless — ids is a set); the only residual risk is missing a message, which
 # merely leaves it unconfirmed and therefore spared, never wrongly deleted.
 RESUME_OVERLAP_PAGES = 3
+
+# A single message's detail fetch can fail even after the client's retries (a
+# persistent HTTP 500 on one archived record). One such message must not abort a
+# multi-hour build: it is skipped (an unindexed message is merely unconfirmed, so
+# it is SPARED from deletion, never wrongly deleted) and the walk continues. But
+# if skips pile up past this cap the archive is clearly unhealthy, not hiccuping
+# on a stray record, so the build aborts rather than hand back a bogus index that
+# would under-confirm (and, on an --apply run, under-delete) wholesale.
+MAX_SKIPPED_DETAILS = 500
 
 
 def load_index(cache_path: Path) -> tuple[set[str], str | None]:
@@ -186,7 +195,7 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
     mode = "reindex" if reindex else ("resume" if (full_build and start_page > 1)
                                       else ("full" if full_build else "incremental"))
     stats = {"added": 0, "pages": 0, "from": from_date.isoformat() if from_date else None,
-             "mode": mode, "start_page": start_page}
+             "mode": mode, "start_page": start_page, "skipped": 0}
     if mode == "resume":
         log(f"  resuming archive index from page {start_page} "
             f"({len(ids)} ids already cached)")
@@ -206,7 +215,21 @@ def refresh_index(client: ArchiveClient, account_id: int, cache_path: Path, *,
             eid = it.get("id")
             if eid is None:
                 continue
-            detail = client.get(f"/api/v1/emails/{eid}")
+            try:
+                detail = client.get(f"/api/v1/emails/{eid}")
+            except ArchiveError as exc:
+                # This one message's detail could not be fetched even after the
+                # client's retries. Skip it and keep indexing — see
+                # MAX_SKIPPED_DETAILS. Skipping only spares the message from
+                # deletion; it is never wrongly deleted.
+                stats["skipped"] += 1
+                log(f"  ! skipped message {eid} (detail fetch failed): {exc}")
+                if stats["skipped"] > MAX_SKIPPED_DETAILS:
+                    raise ArchiveError(
+                        f"too many archive detail failures "
+                        f"({stats['skipped']}); archive is unhealthy — refusing "
+                        f"to trust a partial index") from exc
+                continue
             if not isinstance(detail, dict):
                 continue
             try:
@@ -371,7 +394,9 @@ def run_prune(config, prune_config: PruneConfig, *, apply: bool = False,
     archived_ids, index_stats = refresh_index(client, account_id, cache_path,
                                               reindex=reindex, log=log)
     log(f"archive index ready: {index_stats['total']} Message-IDs "
-        f"(+{index_stats['added']} this run)")
+        f"(+{index_stats['added']} this run)"
+        + (f", {index_stats['skipped']} message(s) skipped (detail errors)"
+           if index_stats.get('skipped') else ""))
 
     report = PruneReport(applied=apply, delete_mode=prune_config.delete_mode,
                          index_stats=index_stats)

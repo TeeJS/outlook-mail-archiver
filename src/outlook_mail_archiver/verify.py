@@ -137,7 +137,12 @@ class ArchiveError(Exception):
 # failures (520-524) are transient and retried alongside 429/503.
 _USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-_TRANSIENT_STATUS = (429, 503, 520, 521, 522, 523, 524)
+# Server-side 5xx (500 Internal, 502 Bad Gateway, 504 Gateway Timeout) are also
+# retried: on a multi-hour index build the archive occasionally 500s on a single
+# message and serves it fine on retry (observed live), so a brief backoff-retry
+# rides out the hiccup instead of aborting the whole build. A 5xx that persists
+# past the retries still raises, and the pruner then skips just that one message.
+_TRANSIENT_STATUS = (429, 500, 502, 503, 504, 520, 521, 522, 523, 524)
 
 
 class ArchiveClient:
