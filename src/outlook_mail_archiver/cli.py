@@ -157,7 +157,9 @@ def cmd_verify(args) -> int:
               "in config.toml.", file=sys.stderr)
         return 2
     manifest = load_manifest(Path(args.package))
-    client = ArchiveClient(ma.base_url, ma.api_key, ma.import_account_id)
+    client = ArchiveClient(ma.base_url, ma.api_key, ma.import_account_id,
+                           db_connection=ma.db_connection,
+                           log=lambda msg: print(f"  {msg}", flush=True))
     result = verify(manifest, client)
     print("Per-message verification against the archive:")
     print(f"  checked:               {result.checked}")

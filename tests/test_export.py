@@ -168,6 +168,30 @@ def test_incremental_skips_already_archived(tmp_path, fake_outlook):
     assert len(_zip_names(summary)) == 1
 
 
+def test_incremental_with_no_new_mail_leaves_no_zip(tmp_path, fake_outlook):
+    # A frequent (e.g. hourly) sync mostly finds nothing new. Such a run must not
+    # leave an empty messages.zip, or the sync script would drop and import an
+    # empty file every time.
+    from outlook_mail_archiver.verify import ArchiveClient
+    fake_outlook["Inbox"] = [
+        make_message(internet_message_id="<a@x>"),
+        make_message(internet_message_id="<b@x>"),
+    ]
+    cfg = Config(
+        outlook_store="",
+        export=ExportConfig(staging_dir=tmp_path, folders=["Inbox"], incremental=True),
+        mail_archiver=MailArchiverConfig(base_url="http://x", api_key="k",
+                                         import_account_id=3),
+        source_path=tmp_path / "config.toml",
+    )
+    client = ArchiveClient("http://x", "k", 3, ids_provider=lambda: {"a@x", "b@x"})
+    summary = export_mod.run_export(cfg, archive_client=client)
+    assert summary.exported == 0
+    assert summary.skipped_already_archived == 2
+    assert list(summary.package_dir.glob("messages*.zip")) == []
+    assert _manifest(summary)["zip_parts"] == []
+
+
 def test_zip_rollover_splits_into_parts(tmp_path, fake_outlook):
     # A tiny cap forces each message into its own ZIP part (for web-upload limits).
     fake_outlook["Inbox"] = [make_message(internet_message_id=f"<{i}@x>")

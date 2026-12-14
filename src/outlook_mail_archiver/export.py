@@ -99,8 +99,16 @@ class _RollingZip:
 
     def close(self) -> None:
         if self.zf is not None:
+            empty = not self.zf.namelist()
             self.zf.close()
             self.zf = None
+            if empty:
+                # Nothing was written to the last part (a run with no new mail
+                # leaves only this one). An empty ZIP is not a deliverable: left
+                # in place it would be dropped and imported for nothing on every
+                # frequent sync run, so remove it and report no part.
+                name = self.parts.pop()
+                (self.pkg / name).unlink(missing_ok=True)
 
 
 @dataclass
@@ -179,7 +187,10 @@ def run_export(config: Config, *, incremental: bool | None = None,
             window_from = (hwm - timedelta(days=config.export.overlap_days)).date()
             eff_date_from = window_from if eff_date_from is None else max(eff_date_from, window_from)
         if archive_client is None:
-            archive_client = ArchiveClient(ma.base_url, ma.api_key, ma.import_account_id)
+            archive_client = ArchiveClient(
+                ma.base_url, ma.api_key, ma.import_account_id,
+                db_connection=ma.db_connection,
+                log=lambda msg: print(f"  {msg}", flush=True))
         archived_ids = {_norm(x) for x in archive_client.account_message_ids(from_date=window_from)}
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%SZ")

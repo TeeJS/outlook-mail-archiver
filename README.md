@@ -98,8 +98,11 @@ everything and seeds the state. A verified `verify` advances a per-account
 high-water mark, and later runs only scan mail newer than it (minus
 `overlap_days`). Flags: `export --incremental` forces it on; `export --full`
 does a full sweep that ignores the date window (run it periodically, e.g.
-weekly, to catch back-dated or moved mail). Wire a daily run to a Windows
-scheduled task — classic Outlook must be running in that session.
+weekly, to catch back-dated or moved mail). Wire a daily or hourly run to a
+Windows scheduled task — classic Outlook must be running in that session. Set
+`mail_archiver.db_connection` before scheduling it often: without it each run
+indexes the archive through the rate-limited API and takes hours (see
+[docs/scheduled-sync-setup.md](docs/scheduled-sync-setup.md)).
 
 ```
 export --incremental   ->   import   ->   verify   (advances the watermark)
