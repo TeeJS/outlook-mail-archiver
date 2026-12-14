@@ -36,9 +36,10 @@ class MailArchiverConfig:
     # Optional direct Postgres connection string (.NET
     # "Host=...;Port=...;Database=...;Username=...;Password=..." form, the same
     # value as the archive container's ConnectionStrings__DefaultConnection).
-    # When set, the pruner reads its archive Message-ID index straight from the
-    # database in one query instead of ~322k per-message API calls; blank falls
-    # back to the HTTP index. Overridable via the OMA_ARCHIVE_DB env var.
+    # When set, verify, the incremental export and the pruner read the archive
+    # Message-ID index straight from the database in one query instead of one
+    # API call per archived message; blank falls back to the HTTP index.
+    # Overridable via the OMA_ARCHIVE_DB env var.
     db_connection: str = ""
 
 

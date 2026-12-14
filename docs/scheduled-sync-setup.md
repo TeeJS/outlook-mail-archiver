@@ -141,6 +141,52 @@ computer to run this task"* in Task Scheduler → the task → Conditions.
 > non-admin** PowerShell. The scheduled task registers with `-RunLevel Limited`
 > (non-elevated), so it already matches Outlook.
 
+### Running it more often (hourly)
+
+Out of the box a run is far too slow to schedule often. `verify` and
+`export --incremental` both need to know which Message-IDs the archive holds, and
+over the REST API that is one call per archived message behind the archive's rate
+limit (120 a minute by default): about 20 minutes for the export's two-week
+window, and several hours for `verify`, which reads the whole account.
+
+Give the tool the archive's database connection and both read that index in a
+single query instead, so a run takes minutes. This is the same `db_connection`
+setting the pruner uses:
+
+1. Install the driver into the venv:
+   `D:\Github\outlook-mail-archiver\.venv\Scripts\pip install -e "D:\Github\outlook-mail-archiver[db]"`
+2. In `config.toml` under `[mail_archiver]`, set `db_connection` to the archive
+   container's `ConnectionStrings__DefaultConnection` value (or put it in the
+   `OMA_ARCHIVE_DB` environment variable).
+3. Run `sync.ps1` once by hand. The log must show
+   `archive index read from database` twice (verify, then export). If it says
+   `falling back to the API index`, fix that first: an hourly schedule on the API
+   index just queues up behind one multi-hour run.
+
+Then switch the main task to an hourly trigger, from an Administrator PowerShell:
+
+```powershell
+$ps = 'D:\Github\outlook-mail-archiver\scripts\sync.ps1'
+$a  = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$ps`""
+$t  = New-ScheduledTaskTrigger -Once -At '12:30AM' -RepetitionInterval (New-TimeSpan -Hours 1)
+Set-ScheduledTask -TaskName 'MailArchiver Sync (daily)' -Action $a -Trigger $t
+```
+
+- It runs at half past every hour, clear of the 3:00 AM full sweep. The task
+  keeps its old name.
+- `conhost.exe --headless` keeps the hourly run from flashing a console window on
+  the desktop, which an Interactive-logon task otherwise does.
+- `sync.ps1` holds a lock while it runs. If a run is still going when the next
+  one starts (or the full sweep is running), the newcomer logs
+  `another sync run is in progress; skipping this one` and exits.
+- A run that finds no new mail deletes its empty package folder and logs
+  `sync run done (no new mail)`.
+- New mail reaches the archive within the hour plus up to 15 minutes for the
+  Unraid watcher.
+
+To go back to once a night, set the trigger again with
+`New-ScheduledTaskTrigger -Daily -At 2:00AM`.
+
 ---
 
 ## 4. First-run test
@@ -186,6 +232,8 @@ Get-ChildItem D:\mail-archive-staging\sync-logs | sort LastWriteTime | select -L
 | `outlook error: Classic Outlook ... is not running in this Windows session` | Outlook was closed, or you were signed out, when the task fired. |
 | `LastTaskResult 267009` hours after the start, log stops at `export --incremental` | A run is hung. `Get-Process python,OUTLOOK \| ft Name,Id,SessionId,StartTime` shows what is stuck; stop the task and those processes. |
 | `ignoring N incomplete package folder(s)` | Leftovers of killed or hung runs in the staging folder. Harmless; they can be deleted. |
+| `falling back to the API index` | The archive database could not be read (driver missing, wrong `db_connection`, database down). The run still works but takes hours. |
+| `another sync run is in progress; skipping this one` on every run | A run is stuck holding the lock. Look for a hung run as above. |
 
 A hung run also blocks later runs: Task Scheduler does not start a new instance
 while one is still running.

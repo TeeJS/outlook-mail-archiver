@@ -19,7 +19,9 @@ IMAP ids compare identically.
 """
 from __future__ import annotations
 
-from .verify import ArchiveError, _norm
+from collections import Counter
+
+from .verify import ArchiveError, ArchiveIndex, _norm, _subj
 
 # The archive's EF-Core schema: schema ``mail_archiver``, table ``ArchivedEmails``,
 # account column ``MailAccountId``, id column ``MessageId`` (stored without angle
@@ -29,6 +31,7 @@ _SCHEMA = "mail_archiver"
 _TABLE = "ArchivedEmails"
 _ACCOUNT_COL = "MailAccountId"
 _MSGID_COL = "MessageId"
+_SUBJECT_COL = "Subject"
 
 
 def parse_connection_string(conn_str: str) -> dict:
@@ -96,3 +99,52 @@ def account_message_ids(conn_str: str, account_id: int, *,
         raise ArchiveError(f"archive database read failed: {exc}") from exc
     ids.discard("")
     return ids
+
+
+def account_index(conn_str: str, account_id: int, *,
+                  connect_timeout: float = 10.0) -> ArchiveIndex:
+    """Return the archive's full :class:`ArchiveIndex` for one account, via SQL.
+
+    The same thing ``ArchiveClient._http_index`` builds from one API call per
+    archived message — the normalised Message-ID set plus the multiset of
+    normalised subjects that backs verify's subject fallback — read in a single
+    query. This is what lets ``verify`` and ``export --incremental`` run in
+    seconds instead of hours, so the sync can be scheduled often.
+
+    Raises :class:`ArchiveError` if psycopg is unavailable or the database cannot
+    be read; the caller falls back to the HTTP index.
+    """
+    try:
+        import psycopg
+    except ImportError as exc:  # pragma: no cover - env-dependent
+        raise ArchiveError(
+            "psycopg is not installed; cannot read the archive index from the "
+            "database. Install it with: pip install 'psycopg[binary]'") from exc
+
+    kw = parse_connection_string(conn_str)
+    query = (f'SELECT "{_MSGID_COL}", "{_SUBJECT_COL}" FROM {_SCHEMA}."{_TABLE}" '
+             f'WHERE "{_ACCOUNT_COL}" = %s')
+    try:
+        with psycopg.connect(**kw, connect_timeout=connect_timeout) as conn:
+            with conn.cursor() as cur:
+                cur.execute(query, (account_id,))
+                rows = cur.fetchall()
+    except ArchiveError:
+        raise
+    except Exception as exc:  # psycopg.Error and any connection failure
+        raise ArchiveError(f"archive database read failed: {exc}") from exc
+    return index_from_rows(rows)
+
+
+def index_from_rows(rows) -> ArchiveIndex:
+    """Build an :class:`ArchiveIndex` from ``(message_id, subject)`` rows."""
+    ids: set[str] = set()
+    subjects: Counter = Counter()
+    for mid, subject in rows:
+        norm = _norm(str(mid)) if mid else ""
+        if norm:
+            ids.add(norm)
+        subj = _subj(str(subject)) if subject else ""
+        if subj:
+            subjects[subj] += 1
+    return ArchiveIndex(message_ids=ids, subject_counts=dict(subjects))

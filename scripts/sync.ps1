@@ -68,6 +68,20 @@ function Invoke-Cli([string[]]$cliArgs) {
     }
 }
 
+# Only one sync at a time. The frequent task, the full sweep and a manual run are
+# separate things Task Scheduler will happily start together, and two exports
+# reading Outlook at once contend on its single COM thread. A run that finds
+# another one in progress simply skips: the next scheduled run picks up the mail.
+$mutex = New-Object System.Threading.Mutex($false, 'Local\OutlookMailArchiverSync')
+$haveLock = $false
+$failed = $false
+try { $haveLock = $mutex.WaitOne(0) }
+catch [System.Threading.AbandonedMutexException] { $haveLock = $true }  # previous holder died
+if (-not $haveLock) {
+    Log "another sync run is in progress; skipping this one"
+    exit 0
+}
+
 try {
     Log ("=== sync run start ({0}) ===" -f ($(if ($Full) { 'FULL sweep' } else { 'incremental' })))
 
@@ -111,7 +125,12 @@ try {
     }
     $parts = Get-ChildItem $new.FullName -Filter 'messages*.zip' -ErrorAction SilentlyContinue
     if (-not $parts) {
-        Log "package $($new.Name) has no messages*.zip; nothing to drop"
+        # Nothing new was exported. The folder holds only a manifest with nothing
+        # to deliver or retry, so remove it: a frequent schedule would otherwise
+        # pile up one empty folder per run, and the next run would "verify" it
+        # instead of the last package that actually carried mail.
+        Remove-Item -LiteralPath $new.FullName -Recurse -Force
+        Log "no new mail; removed empty package $($new.Name)"
         Log "=== sync run done (no new mail) ==="; return
     }
 
@@ -130,5 +149,10 @@ try {
 }
 catch {
     Log "ERROR: $($_.Exception.Message)"
-    exit 1
+    $failed = $true
 }
+finally {
+    try { $mutex.ReleaseMutex() } catch { }
+    $mutex.Dispose()
+}
+if ($failed) { exit 1 }

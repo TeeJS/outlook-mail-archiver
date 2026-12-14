@@ -155,8 +155,15 @@ class ArchiveClient:
     def __init__(self, base_url: str, api_key: str, account_id: int, *,
                  ids_provider=None, index_provider=None, timeout: float = 30.0,
                  page_size: int = 100, throttle: float = 0.03, max_retries: int = 6,
-                 backoff_cap: float = 30.0, sleep=time.sleep):
+                 backoff_cap: float = 30.0, sleep=time.sleep,
+                 db_connection: str = "", log=None):
         self.base_url = base_url.rstrip("/")
+        # Optional direct-Postgres fast path for the index (see archive_db). When
+        # set, account_index reads the whole account in one query and only falls
+        # back to the per-message HTTP index if the database cannot be read.
+        self.db_connection = (db_connection or "").strip()
+        self._log = log or (lambda _msg: None)
+        self.index_source = ""          # "database" or "api", set by account_index
         self.api_key = api_key
         self.account_id = account_id
         self.timeout = timeout
@@ -174,8 +181,10 @@ class ArchiveClient:
     def account_index(self, from_date=None) -> ArchiveIndex:
         """Return the archive's ``ArchiveIndex`` (Message-IDs + subject multiset).
 
-        ``from_date`` (a date) limits the query to messages on/after that date,
-        so an incremental run only indexes the recent window.
+        ``from_date`` (a date) limits the HTTP query to messages on/after that
+        date, so an incremental run only indexes the recent window. The database
+        path ignores it: the whole account is one fast query, and a superset of
+        the window is always a correct answer.
         """
         if self._index_provider is not None:
             return self._index_provider()
@@ -183,7 +192,24 @@ class ArchiveClient:
             # Legacy id-only injection: no subject multiset, so fallback is inert.
             return ArchiveIndex(message_ids=set(self._ids_provider()),
                                 subject_counts={})
-        return self._http_index(from_date)
+        if self.db_connection:
+            from . import archive_db
+            try:
+                index = archive_db.account_index(self.db_connection, self.account_id)
+            except ArchiveError as exc:
+                # An unreadable database must never look like an empty archive:
+                # fall back to the slow but equivalent HTTP index.
+                self._log(f"archive database index unavailable ({exc}); "
+                          f"falling back to the API index")
+            else:
+                self.index_source = "database"
+                self._log(f"archive index read from database: "
+                          f"{len(index.message_ids)} Message-IDs")
+                return index
+        index = self._http_index(from_date)
+        self.index_source = "api"
+        self._log(f"archive index read from API: {len(index.message_ids)} Message-IDs")
+        return index
 
     def account_message_ids(self, from_date=None) -> set[str]:
         """Back-compat: just the Message-ID set from :meth:`account_index`."""
