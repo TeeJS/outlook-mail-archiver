@@ -86,26 +86,99 @@ def _get_prop(accessor, tag: str):
         return None
 
 
+def _session_has_outlook(processes, session_id: int) -> bool:
+    """True if a classic ``OUTLOOK.EXE`` process is in Windows session ``session_id``.
+
+    ``processes`` is a sequence of ``(session_id, pid, image_name, ...)`` tuples,
+    the shape ``win32ts.WTSEnumerateProcesses`` returns.
+    """
+    for proc in processes:
+        if proc[0] == session_id and str(proc[2] or "").lower() == "outlook.exe":
+            return True
+    return False
+
+
+def outlook_in_this_session() -> tuple[bool | None, int | None]:
+    """Is classic Outlook running in the Windows session this process is in?
+
+    Returns ``(running, session_id)``. ``running`` is ``None`` when it cannot be
+    determined (not Windows, or the session lookup failed).
+    """
+    try:
+        import win32ts
+
+        session_id = win32ts.ProcessIdToSessionId(os.getpid())
+        processes = win32ts.WTSEnumerateProcesses(win32ts.WTS_CURRENT_SERVER_HANDLE)
+    except Exception:
+        return None, None
+    return _session_has_outlook(processes, session_id), session_id
+
+
+def require_outlook_in_session() -> bool | None:
+    """Fail fast when classic Outlook is definitely not running in this session.
+
+    COM can only attach to an Outlook in the caller's own Windows session. A
+    scheduled task set to "run whether user is logged on or not" runs in the
+    background session 0, where the Outlook open on the desktop is out of reach.
+    Asking COM for ``Outlook.Application`` there does not fail: it starts a
+    second, invisible Outlook and the caller waits on it forever. So check
+    first, and raise a clear error instead.
+
+    Returns ``True`` (running here) or ``None`` (could not tell). Raises
+    ``OutlookError`` in session 0, or when Outlook is known not to be running
+    in this session.
+    """
+    running, session_id = outlook_in_this_session()
+    if session_id == 0:
+        # Refused even if an OUTLOOK.EXE is found here: an Outlook in session 0
+        # is never the user's own, only a hidden one left by an earlier run.
+        raise OutlookError(
+            "This process is in Windows session 0, the background session used "
+            "by scheduled tasks set to 'Run whether user is logged on or not'. "
+            "The Outlook open on the desktop cannot be reached from there. Set "
+            "the task to run only when the user is logged on (Interactive "
+            "logon); see docs/scheduled-sync-setup.md."
+        )
+    if running is False:
+        raise OutlookError(
+            f"Classic Outlook (OUTLOOK.EXE) is not running in this Windows "
+            f"session (session {session_id}). Start classic Outlook Desktop "
+            f"(not the new Outlook) and try again."
+        )
+    return running
+
+
 @contextmanager
 def outlook_session(store_name: str = ""):
     """Connect to the running classic Outlook and yield (namespace, store).
 
-    Requires classic OUTLOOK.EXE to be running in the same user session.
+    Requires classic OUTLOOK.EXE to be running in the same user session. Never
+    starts Outlook: see :func:`require_outlook_in_session`.
     """
+    running_here = require_outlook_in_session()
+
     import pythoncom
     import win32com.client
 
     pythoncom.CoInitialize()
     try:
-        # Prefer attaching to the already-running classic Outlook (the charter's
-        # premise) rather than launching one. GetActiveObject attaches to the
-        # live instance; Dispatch is a fallback that attaches to the running
-        # singleton if present. We never use DispatchEx (which can spawn a new
-        # instance in an unexpected profile).
+        # Attach to the already-running classic Outlook (the charter's premise).
+        # GetActiveObject attaches to the live instance. Dispatch is a fallback
+        # that attaches to the running singleton, but when no Outlook is in this
+        # session it launches a hidden one instead, so it is used only once an
+        # Outlook in this session has been positively confirmed. We never use
+        # DispatchEx (which can spawn a new instance in an unexpected profile).
         app = None
         try:
             app = win32com.client.GetActiveObject("Outlook.Application")
-        except Exception:
+        except Exception as attach_exc:
+            if running_here is not True:
+                raise OutlookError(
+                    "Could not attach to a running classic Outlook, and could "
+                    "not confirm one is running in this user session, so none "
+                    "was started. Start classic Outlook Desktop (OUTLOOK.EXE, "
+                    "not the new Outlook) in this user session and try again."
+                ) from attach_exc
             try:
                 app = win32com.client.Dispatch("Outlook.Application")
             except Exception as exc:  # pragma: no cover - needs live Outlook

@@ -74,26 +74,54 @@ overlapping. (A zip in `failed/` with a "No such container" log line means the
 
 ## 3. PC — schedule the sync
 
-Run this **once** in **non-admin** PowerShell to register both tasks. It prompts
-for your Windows password (stored encrypted by Task Scheduler) so the task can
-reach the network share while you're logged off. No elevation needed.
+Run this **once** in PowerShell to register both tasks. They are registered to
+run **only while you are logged on** (Interactive logon), in your own desktop
+session. That is required, not a convenience: see the warning below.
 
 ```powershell
-$cred = Get-Credential -UserName "$env:USERDOMAIN\$env:USERNAME" -Message "Windows password (so the nightly task can reach the share)"
-$ps   = 'D:\Github\outlook-mail-archiver\scripts\sync.ps1'
+# Your normal (non-admin) Windows account. If this shell runs as a separate
+# admin account, type the normal account here instead.
+$me = "$env:USERDOMAIN\$env:USERNAME"
+$ps = 'D:\Github\outlook-mail-archiver\scripts\sync.ps1'
+$p  = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
 
 # Nightly incremental — 2:00 AM daily
 $a1 = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ps`""
 $t1 = New-ScheduledTaskTrigger -Daily -At 2:00AM
-Register-ScheduledTask -TaskName 'MailArchiver Sync (daily)' -Action $a1 -Trigger $t1 `
-  -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force
+Register-ScheduledTask -TaskName 'MailArchiver Sync (daily)' -Action $a1 -Trigger $t1 -Principal $p -Force
 
-# Monthly full sweep (integrity backstop) — 3:00 AM on the 1st
+# Full sweep (integrity backstop) — 3:00 AM every fourth Sunday
 $a2 = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$ps`" -Full"
 $t2 = New-ScheduledTaskTrigger -Weekly -WeeksInterval 4 -DaysOfWeek Sunday -At 3:00AM
-Register-ScheduledTask -TaskName 'MailArchiver Sync (full sweep)' -Action $a2 -Trigger $t2 `
-  -User $cred.UserName -Password $cred.GetNetworkCredential().Password -RunLevel Limited -Force
+Register-ScheduledTask -TaskName 'MailArchiver Sync (full sweep)' -Action $a2 -Trigger $t2 -Principal $p -Force
 ```
+
+If it answers `Access is denied`, run it from an Administrator PowerShell.
+
+Check the result; both rows must say `Interactive`:
+
+```powershell
+Get-ScheduledTask 'MailArchiver Sync*' | ft TaskName,State,@{n='User';e={$_.Principal.UserId}},@{n='Logon';e={$_.Principal.LogonType}}
+```
+
+> **Never register these tasks with a stored password** (`-User ... -Password ...`,
+> or "Run whether user is logged on or not" in the Task Scheduler UI). Such a
+> task runs in the background session 0, where the Outlook open on your desktop
+> cannot be reached. Before the guard in `outlook_com.py` existed, the export
+> then started a second, invisible Outlook and waited on it forever: no error,
+> no new mail, for as long as nobody looked. The export now refuses to run in
+> session 0 and says why.
+>
+> Tasks already registered the old way can be switched in place, from an
+> Administrator PowerShell:
+>
+> ```powershell
+> 'MailArchiver Sync (daily)','MailArchiver Sync (full sweep)' | % {
+>   $t = Get-ScheduledTask $_
+>   $p = New-ScheduledTaskPrincipal -UserId $t.Principal.UserId -LogonType Interactive -RunLevel Limited
+>   Set-ScheduledTask -TaskName $_ -Principal $p
+> }
+> ```
 
 The daily task: verify the previous drop → `export --incremental` → drop the new
 ZIP. The full sweep re-exports everything (dedup makes the re-import mostly skips)
@@ -101,8 +129,9 @@ so back-dated or moved mail outside the 14-day overlap can't be missed.
 
 Logs: `D:\mail-archive-staging\sync-logs\sync-YYYYMMDD.log`.
 
-**Outlook must be running** (classic desktop, not new Outlook) when the task fires
-— the export reads it over COM. If the PC may be asleep at 2 AM, tick *"Wake the
+**You must be logged on and Outlook must be running** (classic desktop, not new
+Outlook) when the task fires — the export reads it over COM. A locked screen is
+fine; being signed out is not. If the PC may be asleep at 2 AM, tick *"Wake the
 computer to run this task"* in Task Scheduler → the task → Conditions.
 
 > **Elevation matters.** The export attaches to Outlook over COM, and Windows
@@ -138,3 +167,25 @@ Then within ~15 min check the archive got the new mail:
   mail present and advance the watermark.
 
 If a zip lands in `failed/`, the reason is in `import.log`.
+
+---
+
+## 5. If mail stops arriving
+
+Start on the PC, in a normal PowerShell:
+
+```powershell
+Get-ScheduledTaskInfo 'MailArchiver Sync (daily)' | fl LastRunTime,LastTaskResult
+Get-ChildItem D:\mail-archive-staging\sync-logs | sort LastWriteTime | select -Last 1 | Get-Content -Tail 15
+```
+
+| What you see | What it means |
+| --- | --- |
+| Log ends with `=== sync run done ===` | The PC side is fine. Look at `import.log` and `failed/` on Unraid. |
+| `outlook error: This process is in Windows session 0` | The task is not on Interactive logon. Fix it as in section 3. |
+| `outlook error: Classic Outlook ... is not running in this Windows session` | Outlook was closed, or you were signed out, when the task fired. |
+| `LastTaskResult 267009` hours after the start, log stops at `export --incremental` | A run is hung. `Get-Process python,OUTLOOK \| ft Name,Id,SessionId,StartTime` shows what is stuck; stop the task and those processes. |
+| `ignoring N incomplete package folder(s)` | Leftovers of killed or hung runs in the staging folder. Harmless; they can be deleted. |
+
+A hung run also blocks later runs: Task Scheduler does not start a new instance
+while one is still running.
