@@ -56,10 +56,13 @@ def cmd_folders(args) -> int:
 
 def cmd_export(args) -> int:
     from .export import run_export
-    from .outlook_com import OutlookError
+    from .outlook_com import OutlookError, require_outlook_in_session
 
     config = _load(args)
     try:
+        # Check Outlook is reachable before the archive is indexed, which can
+        # take many minutes on an incremental run.
+        require_outlook_in_session()
         summary = run_export(
             config,
             incremental=(True if getattr(args, "incremental", False) else None),

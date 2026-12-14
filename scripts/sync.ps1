@@ -14,7 +14,9 @@
     to the dropbox share.
 
     Register with Task Scheduler (see docs/scheduled-sync-setup.md). Non-admin;
-    runs as the current user with network access to the share.
+    runs as the current user with network access to the share. The task must use
+    Interactive logon ("run only when user is logged on"): a task that runs
+    "whether user is logged on or not" is in session 0 and cannot reach Outlook.
 #>
 [CmdletBinding()]
 param(
@@ -35,6 +37,17 @@ function Log([string]$msg) {
     $line = "{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
     Add-Content -Path $logFile -Value $line
     Write-Host $line
+}
+
+# Export package folders, newest first.
+function Get-Packages {
+    Get-ChildItem $StagingDir -Directory -Filter 'export-*' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending
+}
+
+# A package is complete once the export has written its manifest.json.
+function Test-Complete($pkg) {
+    Test-Path -LiteralPath (Join-Path $pkg.FullName 'manifest.json')
 }
 
 function Invoke-Cli([string[]]$cliArgs) {
@@ -61,8 +74,15 @@ try {
     # 1) Verify the previous package (imported during the day) -> advance watermark.
     #    verify's exit code is non-zero whenever anything is degraded/ambiguous/
     #    conflicted even though the mail is present, so it is logged, never fatal.
-    $prev = Get-ChildItem $StagingDir -Directory -Filter 'export-*' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    #    Only a COMPLETE package counts: the export writes manifest.json last, so
+    #    a folder without one is the leftover of a run that was killed or hung.
+    #    Verifying such a folder just crashes, so it is ignored (and reported).
+    $incomplete = @(Get-Packages | Where-Object { -not (Test-Complete $_) })
+    if ($incomplete.Count -gt 0) {
+        $msg = "ignoring {0} incomplete package folder(s) (no manifest.json), newest: {1}"
+        Log ($msg -f $incomplete.Count, $incomplete[0].Name)
+    }
+    $prev = Get-Packages | Where-Object { Test-Complete $_ } | Select-Object -First 1
     if ($SkipVerify) {
         # One-off: skip the (potentially long) verify of the previous package and
         # go straight to export+drop. The next scheduled run verifies normally;
@@ -83,9 +103,8 @@ try {
     Log "export exit=$rc"
     if ($rc -ne 0) { throw "export failed (exit $rc)" }
 
-    # 3) Identify the package this export produced.
-    $new = Get-ChildItem $StagingDir -Directory -Filter 'export-*' |
-           Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    # 3) Identify the package this export produced (complete packages only).
+    $new = Get-Packages | Where-Object { Test-Complete $_ } | Select-Object -First 1
     if (-not $new -or ($prev -and $new.FullName -eq $prev.FullName)) {
         Log "no new package produced; nothing to drop"
         Log "=== sync run done (no new mail) ==="; return
