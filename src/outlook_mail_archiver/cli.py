@@ -142,7 +142,12 @@ def cmd_reconcile(args) -> int:
               file=sys.stderr)
         text = sys.stdin.read()
     counts = parse_import_output(text)
-    result = reconcile(load_manifest(pkg), counts)
+    try:
+        manifest = load_manifest(pkg)
+    except FileNotFoundError as exc:
+        print(f"reconcile: {exc}", file=sys.stderr)
+        return 2
+    result = reconcile(manifest, counts)
     _print_reconcile(result)
     return 0 if result.counts_consistent else 1
 
@@ -156,7 +161,11 @@ def cmd_verify(args) -> int:
         print("verify needs mail_archiver.base_url, api_key and import_account_id "
               "in config.toml.", file=sys.stderr)
         return 2
-    manifest = load_manifest(Path(args.package))
+    try:
+        manifest = load_manifest(Path(args.package))
+    except FileNotFoundError as exc:
+        print(f"verify: {exc}", file=sys.stderr)
+        return 2
     client = ArchiveClient(ma.base_url, ma.api_key, ma.import_account_id,
                            db_connection=ma.db_connection,
                            log=lambda msg: print(f"  {msg}", flush=True))
