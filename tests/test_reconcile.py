@@ -1,5 +1,24 @@
+import json
+
+import pytest
+
 from outlook_mail_archiver.import_driver import parse_import_output
-from outlook_mail_archiver.reconcile import ImportCounts, ReconcileResult, reconcile
+from outlook_mail_archiver.reconcile import (
+    ImportCounts, ReconcileResult, load_manifest, reconcile,
+)
+
+
+def test_load_manifest_missing_raises_clear_error(tmp_path):
+    # An incomplete package folder (export killed before manifest.json) must
+    # raise a clear FileNotFoundError, not crash deep in json.loads.
+    with pytest.raises(FileNotFoundError, match="incomplete"):
+        load_manifest(tmp_path)
+
+
+def test_load_manifest_reads_present_file(tmp_path):
+    (tmp_path / "manifest.json").write_text(
+        json.dumps({"messages": [], "totals": {}}), encoding="utf-8")
+    assert load_manifest(tmp_path) == {"messages": [], "totals": {}}
 
 
 def _manifest(exported, export_failed=0):
