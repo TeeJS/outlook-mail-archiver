@@ -230,8 +230,9 @@ def run_export(config: Config, *, incremental: bool | None = None,
                 ):
                     summary.processed += 1
                     seq += 1
-                    entry_id = getattr(item, "EntryID", "")
+                    entry_id = ""
                     try:
+                        entry_id = getattr(item, "EntryID", "")
                         md = extract_message(item)
                     except Exception as exc:
                         summary.failed += 1

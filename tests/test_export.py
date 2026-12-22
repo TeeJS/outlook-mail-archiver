@@ -222,3 +222,18 @@ def test_folder_mapping_is_order_independent(tmp_path, fake_outlook):
     dirs2 = {n.split("/")[0] for n in _zip_names(s2)}
     assert len(dirs1) == 2, f"folders collided: {dirs1}"
     assert dirs1 == dirs2, "folder mapping changed with selection order"
+
+
+def test_item_that_vanished_mid_scan_is_a_failure_not_a_crash(tmp_path, fake_outlook, monkeypatch):
+    class Vanished:
+        def __getattr__(self, name):
+            raise RuntimeError("The item has been moved or deleted.")
+
+    good = make_message(internet_message_id="<a@x>", subject="one")
+    fake_outlook["Inbox"] = [Vanished(), good]
+    real = export_mod.extract_message
+    monkeypatch.setattr(export_mod, "extract_message",
+                        lambda item: item.EntryID if isinstance(item, Vanished) else real(item))
+    summary = export_mod.run_export(_config(tmp_path, ["Inbox"]))
+    assert summary.exported == 1
+    assert summary.failed == 1
