@@ -75,6 +75,12 @@ def exported_count(manifest: dict) -> int:
 
 def load_manifest(package_dir: str | Path) -> dict:
     path = Path(package_dir) / "manifest.json"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"no manifest.json in {package_dir} — this export package is "
+            f"incomplete (the export writes manifest.json last, so the run that "
+            f"produced it was killed or is still in progress). Nothing to verify."
+        )
     return json.loads(path.read_text(encoding="utf-8"))
 
 
