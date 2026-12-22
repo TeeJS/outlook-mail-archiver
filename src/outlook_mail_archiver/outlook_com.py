@@ -436,21 +436,57 @@ def iter_folder_items(folder, date_from: date | None = None,
 
     Yields the live COM items newest-first; the caller extracts and releases
     them one at a time to keep memory bounded on large folders.
+
+    The collection is live: mail moved or deleted during the scan shifts every
+    later index down. So when the count drops, step back by that much and skip
+    what was already yielded. Otherwise the scan would miss the neighbours of a
+    removed item, or run off the end ("Array index out of bounds").
     """
     items = folder.Items
     try:
         items.Sort("[ReceivedTime]", True)
     except Exception:
         pass
-    count = items.Count
-    for i in range(1, count + 1):
-        item = items.Item(i)
+    yielded: set[str] = set()
+    last = items.Count
+    i = 1
+    while True:
+        count = items.Count
+        if count < last:
+            # One extra step covers a removal just before the previous read.
+            i = max(1, i - (last - count) - 1)
+        last = count
+        if i > count:
+            return
+        try:
+            item = items.Item(i)
+        except Exception:
+            if items.Count < last:
+                continue  # removed since the count above: step back and retry
+            raise
+        i += 1
         if date_from or date_to:
-            rt = _to_dt(getattr(item, "ReceivedTime", None))
+            rt = _to_dt(_read(item, "ReceivedTime"))
             if rt is not None:
                 d = rt.date()
                 if date_from and d < date_from:
                     continue
                 if date_to and d > date_to:
                     continue
+        entry_id = _read(item, "EntryID")
+        if entry_id:
+            if entry_id in yielded:
+                continue
+            yielded.add(entry_id)
         yield item
+
+
+def _read(item, name: str):
+    """A property, or None if the item was moved or deleted since it was fetched.
+
+    The item is still yielded, so the caller reports it as a failure.
+    """
+    try:
+        return getattr(item, name, None)
+    except Exception:
+        return None
